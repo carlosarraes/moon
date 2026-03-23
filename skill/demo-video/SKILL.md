@@ -1,18 +1,58 @@
 ---
 name: demo-video
-description: Create automated feature demo videos with AI voiceover using agent-browser and Kokoro TTS. Use this skill whenever the user asks for a demo video, feature walkthrough, Loom-style recording, screen recording with narration, or wants to showcase a feature to stakeholders. Also trigger when the user says things like "record a demo", "make a video of this feature", "show how this works", "create a walkthrough", "I need a Loom", or "demo this for the team". This skill handles the full pipeline — browser recording, text-to-speech, and video merging. When in doubt about whether to use it, use it.
-allowed-tools: Bash(agent-browser:*,ffmpeg:*,~/.moon/.venv/bin/python:*)
+description: Create automated feature demo videos with AI voiceover using agent-browser and Kokoro TTS. Use this skill whenever the user asks for a demo video, feature walkthrough, Loom-style recording, screen recording with narration, or wants to showcase a feature to stakeholders. Also trigger when the user says things like "record a demo", "make a video of this feature", "show how this works", "create a walkthrough", "I need a Loom", or "demo this for the team". This skill handles the full pipeline — browser screenshots, text-to-speech, and video creation. When in doubt about whether to use it, use it.
+allowed-tools: Bash(agent-browser:*,ffmpeg:*,~/.moon/.venv/bin/python:*,aerospace:*,python3:*)
 ---
 
 # Demo Video
 
-Record browser interactions with natural AI voiceover → output a ready-to-share MP4. Zero human intervention.
+Capture browser interactions as screenshots, add natural AI voiceover, output a ready-to-share MP4. Audio and video are perfectly synced by construction — each screenshot displays for exactly the narration duration.
 
 ## Prerequisites
 
 Verify moon is set up before starting:
 ```bash
-test -f ~/.moon/models/kokoro-v1.0.onnx && echo "OK" || echo "Run: moon init"
+test -f ~/.moon/models/kokoro-v1.0.onnx && echo "OK" || echo "Run: cd /path/to/moon && uv run moon init && uv run moon skill add"
+```
+
+## Environment Setup
+
+### macOS: Headed mode required
+
+Chrome's screencast API captures zero frames in headless mode on macOS. Always open the browser with `AGENT_BROWSER_HEADED=1`:
+```bash
+AGENT_BROWSER_HEADED=1 agent-browser open <url>
+```
+
+### Tiling window managers (Aerospace, yabai, etc.)
+
+Tiling WMs will resize the browser window and break the viewport. For Aerospace, add a float rule so "Google Chrome for Testing" isn't tiled:
+
+```bash
+# Check if rule already exists
+grep -q "Google Chrome for Testing" ~/.config/aerospace/aerospace.toml 2>/dev/null
+if [ $? -ne 0 ]; then
+  cat >> ~/.config/aerospace/aerospace.toml << 'EOF'
+
+[[on-window-detected]]
+if.app-name-regex-substring = 'Google Chrome for Testing'
+run = 'layout floating'
+EOF
+  aerospace reload-config
+  echo "Added floating rule for Chrome for Testing"
+fi
+```
+
+### Do NOT set viewport
+
+Never call `agent-browser set viewport`. Let the browser window use its natural size from the window manager. Setting viewport on Retina displays causes the content to render at the wrong size (CSS pixels ≠ device pixels), producing videos where the page only fills half the frame.
+
+### Localhost auth (test mode)
+
+For apps behind authentication on localhost, the backend should run with `ENVIRONMENT=test` (or equivalent). Seed localStorage after EVERY `agent-browser open` call — navigation clears it:
+
+```bash
+agent-browser eval "localStorage.setItem('key', JSON.stringify(mockData)); 'done'"
 ```
 
 ## Workflow
@@ -27,90 +67,77 @@ Read the feature context — PR diff, recent commits, ticket, or user's explanat
 ### 2. Explore the Page
 
 ```bash
-agent-browser open <url>
-agent-browser set viewport 1280 720
+AGENT_BROWSER_HEADED=1 agent-browser open <url>
 agent-browser snapshot
+```
+
+Read the snapshot output to identify `@ref` selectors for interactive elements. Take a screenshot to verify the page looks correct:
+```bash
 agent-browser screenshot /tmp/moon-explore.png
 ```
 
-Read the snapshot output to identify `@ref` selectors for interactive elements.
-
 ### 3. Plan the Demo
 
-Before recording, mentally plan your steps using this structure:
+Plan each step as a pair: **narration** (what the voice says) + **actions** (what happens on screen). The narration describes what the viewer is about to see, then the actions execute.
 
 ```yaml
 steps:
-  - narration: "Welcome to the new dashboard. Let me show you the filtering feature."
-    actions: [wait: 2000]
+  - screenshot: "version-history-page"
+    narration: "Here is the version history page showing all proposition versions."
+    actions: []  # just show the page
 
-  - narration: "First, click the filter icon in the top right."
-    actions: [click: "@e15", wait: 1500]
+  - screenshot: "comments-expanded"
+    narration: "Each version has a comments section. I have expanded it here."
+    actions: [click: "@e12", wait: 1500]  # done BEFORE screenshot
 
-  - narration: "Now we type in the search term."
-    actions: [type: ["@e22", "quarterly report"], wait: 1500]
+  - screenshot: "comment-typed"
+    narration: "I have typed a comment in the input field."
+    actions: [type: ["@e22", "my comment"], wait: 500]
 ```
 
 **Narration tips:**
 - Conversational tone — like explaining to a colleague
 - 1-2 sentences per step
+- Describe the CURRENT state shown in the screenshot, not what you're about to do
 - Start with an intro, end with a summary
-- Focus on what matters, don't describe every pixel
+- Avoid referencing specific product names from test data (e.g., "Supabase") — use generic descriptions
 
-### 4. Record the Browser
+### 4. Capture Screenshots
 
-Start recording, then execute all steps in a **single bash command** to track timestamps precisely:
-
-```bash
-agent-browser record start /tmp/moon-demo.webm <url>
-```
+Execute each step's actions, then take a screenshot. This is not a screen recording — you capture discrete states.
 
 ```bash
-START=$(date +%s%3N)
+# Step 0: page as-is (intro)
+agent-browser screenshot /tmp/moon-frame-0.png
 
-# Step 0: intro (~12 words → wait 5300ms)
-agent-browser wait 5300
+# Step 1: perform action, then capture result
+agent-browser click "@e12"
+agent-browser wait 1500
+agent-browser snapshot  # refresh refs after DOM change
+agent-browser screenshot /tmp/moon-frame-1.png
 
-# Step 1: click action
-T1=$(( $(date +%s%3N) - START ))
-echo "step1_start: ${T1}ms"
-agent-browser click "@e15"
-agent-browser wait 4500
-
-# Step 2: type text
-T2=$(( $(date +%s%3N) - START ))
-echo "step2_start: ${T2}ms"
-agent-browser type "@e22" "some text"
-agent-browser wait 3700
-
-TOTAL=$(( $(date +%s%3N) - START ))
-echo "total_duration: ${TOTAL}ms"
+# Step 2: type, then capture
+agent-browser type "@e22" "my comment"
+agent-browser wait 500
+agent-browser screenshot /tmp/moon-frame-2.png
 ```
-
-```bash
-agent-browser record stop
-```
-
-**Pacing formula:** `wait_ms = (word_count / 2.5 + 0.5) * 1000`
 
 **Critical rules:**
 - Use `type "<selector>" "<text>"` for typing — NOT `keyboard type` (CDP errors)
 - Use `@ref` selectors from snapshot, not CSS selectors
-- Call `record stop` immediately after the last wait — extra delay adds dead time
-- After navigating to a new page, take a fresh `snapshot` before interacting (old refs are stale)
+- After any action that changes the DOM (click, navigation), run `agent-browser snapshot` to get fresh refs before the next interaction
+- After navigation to a new URL, re-seed localStorage for auth
 
-### 5. Generate Voiceover
+### 5. Generate Video with Synced Voiceover
 
-Read `references/tts-and-merge.md` for the exact TTS Python snippet and ffmpeg merge template.
+Read `references/tts-and-merge.md` for the exact Python snippet and ffmpeg template.
 
-Generate all WAV files in one Python call using `~/.moon/.venv/bin/python`, then merge with ffmpeg using `adelay` to place each audio clip at its recorded timestamp.
-
-**Always pass `-t <seconds>` to ffmpeg** to trim the video to actual demo duration. Calculate as: `(last_step_start_ms + last_narration_duration_ms + 500) / 1000.0`
+The approach: build a **single combined audio track** in Python with narration clips placed at exact positions (separated by silence), then create a slideshow video where each frame displays for exactly the duration of its narration + a pause. Audio and video are the same length by construction — no timestamp syncing needed.
 
 ### 6. Cleanup
 
 ```bash
-rm /tmp/moon-demo.webm /tmp/moon-audio-*.wav /tmp/moon-explore.png
+rm /tmp/moon-frame-*.png /tmp/moon-combined-audio.wav /tmp/moon-frames.txt /tmp/moon-explore.png
 ```
 
 Report the output file path and duration to the user.
@@ -119,10 +146,10 @@ Report the output file path and duration to the user.
 
 | Problem | Solution |
 |---------|----------|
-| Selector not found | Run `agent-browser snapshot` to refresh refs after navigation |
+| Zero frames captured / ffmpeg fails | Use `AGENT_BROWSER_HEADED=1` — headless can't screencast on macOS |
+| Page only fills half the browser | Don't call `set viewport`. Remove any viewport override |
+| Two browser windows appear | `record start` creates an `about:blank` window. Close it: `aerospace close --window-id <id>` |
+| Selector not found | Run `agent-browser snapshot` to refresh refs after DOM changes |
 | `keyboard type` fails | Use `agent-browser type "<selector>" "<text>"` instead |
-| Audio out of sync | adelay values must match step START times, not action end times |
-| Dead time at video end | Always pass `-t <seconds>` to ffmpeg to trim |
-| Video too fast | Use `word_count / 2.0 + 1.0` for slower pacing |
 | Short phrases sound choppy | Pad with filler words: "Here we go" → "And now, here we go" |
-| amix volume too low | Use `normalize=0` to disable auto-normalization |
+| Auth lost after navigation | Re-seed localStorage after every `agent-browser open` call |

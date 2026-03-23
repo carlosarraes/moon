@@ -1,11 +1,12 @@
 # TTS Generation & Video Merge Reference
 
-## Generate Voiceover with Kokoro TTS
+## Generate Voiceover and Build Combined Audio
 
-Generate all narration WAVs in a single Python call. Replace the `narrations` list with your actual narration text.
+Generate all narration clips and combine them into a single WAV file with silence gaps. Each clip is placed at its exact position in the audio timeline. Adjust the `steps` list with your actual narration text and pause durations.
 
 ```bash
-~/.moon/.venv/bin/python -c "
+~/.moon/.venv/bin/python << 'PYEOF'
+import numpy as np
 from kokoro_onnx import Kokoro
 import soundfile as sf
 import os
@@ -14,19 +15,66 @@ model = os.path.expanduser('~/.moon/models/kokoro-v1.0.onnx')
 voices = os.path.expanduser('~/.moon/models/voices-v1.0.bin')
 kokoro = Kokoro(model, voices)
 
-narrations = [
-    'Welcome to the new dashboard. Let me show you the filtering feature.',
-    'First, click the filter icon in the top right.',
-    'Select the date range you want to filter by.',
+# Each step: (screenshot path, narration text, pause after narration in seconds)
+steps = [
+    ('/tmp/moon-frame-0.png', 'Welcome to the dashboard. Let me show you the filtering feature.', 1.5),
+    ('/tmp/moon-frame-1.png', 'I have clicked the filter icon. You can see the filter panel is now open.', 1.5),
+    ('/tmp/moon-frame-2.png', 'I have typed a search term. The results are filtered in real time.', 2.0),
 ]
 
-for i, text in enumerate(narrations):
-    samples, sr = kokoro.create(text, voice='af_bella', speed=1.0, lang='en-us')
-    sf.write(f'/tmp/moon-audio-{i}.wav', samples, sr)
-    duration_ms = int(len(samples) / sr * 1000)
-    print(f'step {i}: {duration_ms}ms')
-"
+sr = 24000  # Kokoro sample rate
+full_audio = np.array([], dtype=np.float32)
+frame_durations = []  # seconds each screenshot should display
+
+for i, (img, text, extra_pause) in enumerate(steps):
+    samples, sample_rate = kokoro.create(text, voice='af_bella', speed=1.0, lang='en-us')
+    clip_dur = len(samples) / sample_rate
+    frame_dur = clip_dur + extra_pause
+    frame_durations.append(frame_dur)
+
+    # Append narration + silence gap
+    silence = np.zeros(int(extra_pause * sr), dtype=np.float32)
+    full_audio = np.concatenate([full_audio, samples, silence])
+
+    print(f'frame {i}: narration={clip_dur:.1f}s + pause={extra_pause}s = {frame_dur:.1f}s')
+
+total_dur = sum(frame_durations)
+print(f'\nTotal duration: {total_dur:.1f}s')
+
+# Save combined audio
+sf.write('/tmp/moon-combined-audio.wav', full_audio, sr)
+
+# Write ffmpeg concat file — each screenshot shows for its narration duration
+with open('/tmp/moon-frames.txt', 'w') as f:
+    for i, (img, _, _) in enumerate(steps):
+        f.write(f"file '{img}'\n")
+        f.write(f"duration {frame_durations[i]:.3f}\n")
+    # ffmpeg concat requires the last file repeated without duration
+    f.write(f"file '{steps[-1][0]}'\n")
+
+print('Wrote /tmp/moon-frames.txt and /tmp/moon-combined-audio.wav')
+PYEOF
 ```
+
+## Create the Video
+
+Merge the screenshot slideshow with the combined audio:
+
+```bash
+ffmpeg -f concat -safe 0 -i /tmp/moon-frames.txt \
+  -i /tmp/moon-combined-audio.wav \
+  -vf "fps=10" \
+  -c:v libx264 -preset fast -crf 22 -pix_fmt yuv420p \
+  -c:a aac -b:a 192k \
+  -movflags +faststart \
+  -shortest \
+  -y ~/Desktop/demo-output.mp4
+```
+
+This produces a perfectly synced video because:
+- Each screenshot displays for exactly `narration_duration + pause` seconds (via the concat file)
+- The audio track has the same total duration (narration clips + silence gaps)
+- `-shortest` ensures they end together
 
 ## Available Voices
 
@@ -43,53 +91,15 @@ List all voices programmatically:
 print(kokoro.get_voices())
 ```
 
-## Merge Video + Audio with ffmpeg
-
-Use `adelay` to place each audio clip at the exact timestamp from your recording. Replace the adelay values with your logged timestamps and adjust the number of inputs.
-
-```bash
-ffmpeg -i /tmp/moon-demo.webm \
-  -i /tmp/moon-audio-0.wav \
-  -i /tmp/moon-audio-1.wav \
-  -i /tmp/moon-audio-2.wav \
-  -filter_complex "
-    [1:a]adelay=0|0[a0];
-    [2:a]adelay=5300|5300[a1];
-    [3:a]adelay=9800|9800[a2];
-    [a0][a1][a2]amix=inputs=3:duration=longest:normalize=0[aout]
-  " \
-  -map 0:v -map "[aout]" \
-  -t 15.0 \
-  -c:v libx264 -preset fast -crf 22 \
-  -c:a aac -b:a 192k \
-  -movflags +faststart \
-  -y output.mp4
-```
-
 ## ffmpeg Flags Explained
 
 | Flag | Purpose |
 |------|---------|
-| `adelay=X\|X` | Delay audio by X milliseconds (both channels) |
-| `amix=inputs=N:duration=longest:normalize=0` | Mix N audio tracks, keep longest, no auto-normalization |
-| `-t <seconds>` | **Critical** — trim output to actual demo duration |
+| `-f concat -safe 0` | Read input from a concat file (list of images + durations) |
+| `-vf "fps=10"` | Output at 10fps (smooth enough for a slideshow) |
 | `-c:v libx264 -preset fast -crf 22` | H.264 video, fast encoding, good quality |
+| `-pix_fmt yuv420p` | Ensures compatibility with all players |
 | `-c:a aac -b:a 192k` | AAC audio at 192kbps |
 | `-movflags +faststart` | Enable streaming playback |
+| `-shortest` | End when the shorter stream ends (safety trim) |
 | `-y` | Overwrite output without prompting |
-
-## Calculating Trim Duration
-
-```
-trim_seconds = (last_step_start_ms + last_narration_duration_ms + 500) / 1000.0
-```
-
-The recording runs until `record stop` is called — any delay between your last action and the stop command adds dead footage. Always trim with `-t`.
-
-## Scaling Audio Inputs
-
-For N narration segments, the ffmpeg pattern scales like this:
-
-- Inputs: `-i /tmp/moon-audio-0.wav` through `-i /tmp/moon-audio-{N-1}.wav`
-- Filter: `[K:a]adelay=<timestamp>|<timestamp>[aK-1];` for each (K = input index starting at 1)
-- Mix: `[a0][a1]...[aN-1]amix=inputs=N:duration=longest:normalize=0[aout]`
