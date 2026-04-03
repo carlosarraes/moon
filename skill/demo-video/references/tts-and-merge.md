@@ -16,10 +16,11 @@ voices = os.path.expanduser('~/.moon/models/voices-v1.0.bin')
 kokoro = Kokoro(model, voices)
 
 # Each step: (screenshot path, narration text, pause after narration in seconds)
+# Narration should tell the story of a user completing a task, not describing UI elements.
 steps = [
-    ('/tmp/moon-frame-0.png', 'Welcome to the dashboard. Let me show you the filtering feature.', 1.5),
-    ('/tmp/moon-frame-1.png', 'I have clicked the filter icon. You can see the filter panel is now open.', 1.5),
-    ('/tmp/moon-frame-2.png', 'I have typed a search term. The results are filtered in real time.', 2.0),
+    ('/tmp/moon-frame-0.png', 'Here is the dashboard. Let me filter it down to just last month\'s sales.', 1.5),
+    ('/tmp/moon-frame-1.png', 'I\'ll open the filter panel and type in my search term.', 1.0),
+    ('/tmp/moon-frame-2.png', 'And there we go — the results are now filtered to show exactly what I need.', 2.0),
 ]
 
 sr = 24000  # Kokoro sample rate

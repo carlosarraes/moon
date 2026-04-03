@@ -61,8 +61,9 @@ agent-browser eval "localStorage.setItem('key', JSON.stringify(mockData)); 'done
 
 Read the feature context — PR diff, recent commits, ticket, or user's explanation. Identify:
 - The URL to demo
-- Key interactions (clicks, form fills, navigations)
-- What the viewer needs to understand
+- **The complete user task** — what does the user accomplish? (e.g., "copy a price from one proposition to another", not "open the copy price dialog")
+- The steps a real user would take to complete that task
+- **The payoff** — what's the visible proof it worked? (e.g., the copied price appearing in the target, a success toast, updated data on screen)
 
 ### 2. Explore the Page
 
@@ -78,29 +79,69 @@ agent-browser screenshot /tmp/moon-explore.png
 
 ### 3. Plan the Demo
 
-Plan each step as a pair: **narration** (what the voice says) + **actions** (what happens on screen). The narration describes what the viewer is about to see, then the actions execute.
+**Think like a user, not a tour guide.** A demo should show someone accomplishing a real task from start to finish — not pointing at UI elements along the way. The viewer should walk away understanding what the feature *does*, not what the interface *looks like*.
+
+#### Structure: Complete workflows, not UI states
+
+Plan demos around **user goals**, not individual interactions. Every demo should follow this arc:
+
+1. **Setup** — Brief context: where the user starts, what they want to accomplish
+2. **Action** — The user performs the task (may be multiple steps)
+3. **Payoff** — The visible result that proves the task succeeded
+
+If a workflow involves opening a popup/modal/dropdown, the demo **must continue through** that UI to the end result. An open popup is not a feature — it's a step on the way to one. The screenshot that matters is the one showing the outcome (the price was copied, the comment was posted, the filter was applied).
+
+#### Planning format
+
+Plan each step as a pair: **narration** (what the voice says) + **actions** (what happens on screen). Actions execute BEFORE the screenshot is taken.
 
 ```yaml
+goal: "Show how a user copies a price from a proposition"
 steps:
-  - screenshot: "version-history-page"
-    narration: "Here is the version history page showing all proposition versions."
-    actions: []  # just show the page
+  - screenshot: "starting-page"
+    narration: "I'm on the proposition detail page. Let's copy one of these prices."
+    actions: []  # establish starting context
 
-  - screenshot: "comments-expanded"
-    narration: "Each version has a comments section. I have expanded it here."
-    actions: [click: "@e12", wait: 1500]  # done BEFORE screenshot
+  - screenshot: "copy-dialog-with-selection"
+    narration: "I'll click the copy price button and select the target proposition."
+    actions: [click: "@e12", wait: 1000, click: "@e18", wait: 500]
 
-  - screenshot: "comment-typed"
-    narration: "I have typed a comment in the input field."
-    actions: [type: ["@e22", "my comment"], wait: 500]
+  - screenshot: "price-copied-confirmation"
+    narration: "The price has been copied over. You can see it now appears in the target proposition."
+    actions: [click: "@e25", wait: 1500]  # confirm/submit the copy
+
+  - screenshot: "final-result"
+    narration: "And here's the target proposition with the copied price in place. That's all it takes."
+    actions: [click: "@e30", wait: 1000]  # navigate to show the result
 ```
 
-**Narration tips:**
-- Conversational tone — like explaining to a colleague
+Notice how the demo doesn't stop at the popup — it goes through it, submits, and shows the result. The popup is a means, not the end.
+
+#### Narration tips
+- Conversational tone — like explaining to a colleague over a screen share
 - 1-2 sentences per step
-- Describe the CURRENT state shown in the screenshot, not what you're about to do
-- Start with an intro, end with a summary
+- Narrate the **user's intent and outcome**, not the UI mechanics ("Let's copy this price" not "Here is the copy price modal")
+- Intermediate UI (modals, dropdowns, confirmation dialogs) should be narrated quickly and combined with the action that follows — don't dedicate an entire step just to show a popup sitting there
+- Start with brief context, end by showing the result
 - Avoid referencing specific product names from test data (e.g., "Supabase") — use generic descriptions
+
+#### Common mistake: stopping at the popup
+
+Bad — stops at intermediate UI:
+```yaml
+- narration: "I clicked copy price. Here is the copy price dialog."
+  # ← video ends here or moves to a different feature
+```
+
+Good — completes the workflow:
+```yaml
+- narration: "I'll copy this price to the other proposition."
+  actions: [click copy, select target, confirm]
+- narration: "Done — the price now appears in the target."
+  actions: [navigate to target to show result]
+```
+
+If you find yourself planning a screenshot whose only purpose is to show an open modal/popup/dropdown with nothing filled in, combine it with the next step instead. The viewer doesn't need to admire the empty popup — they need to see the task getting done.
 
 ### 4. Capture Screenshots
 
